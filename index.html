@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Dye Degradation Kinetics Analyzer</title>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 24px; background: #f8fafc; color: #0f172a; }
+  .wrap { max-width: 980px; margin: 0 auto; background: #fff; padding: 24px; border-radius: 10px; box-shadow: 0 1px 6px rgba(15,23,42,.08); }
+  h1 { margin: 0 0 6px; font-size: 1.6rem; }
+  .sub { margin: 0 0 18px; color: #475569; font-size: .95rem; }
+  .controls { display: flex; flex-wrap: wrap; gap: 10px; margin: 14px 0; align-items: center; }
+  input[type="text"], input[type="number"] { padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: .92rem; }
+  button { padding: 8px 14px; border: none; border-radius: 6px; cursor: pointer; font-weight: 600; font-size: .9rem; }
+  .primary { background: #2563eb; color: #fff; }
+  .secondary { background: #e2e8f0; color: #0f172a; }
+  .danger { background: #fee2e2; color: #991b1b; padding: 4px 8px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: .9rem; }
+  th, td { border: 1px solid #e2e8f0; padding: 7px 10px; text-align: center; }
+  th { background: #f1f5f9; }
+  .err { color: #b91c1c; font-weight: 600; margin: 10px 0; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 18px 0; }
+  .card { background: #f1f5f9; padding: 12px 14px; border-radius: 8px; }
+  .card .lbl { font-size: .8rem; color: #475569; }
+  .card .val { font-size: 1.2rem; font-weight: 700; margin-top: 4px; }
+  .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 16px; margin-top: 16px; }
+  .chart-box { border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px; background: #fff; }
+  .chart-box h3 { margin: 0 0 8px; font-size: .95rem; text-align: center; }
+  canvas { width: 100%; height: 220px; display: block; }
+  @media print { .no-print { display: none !important; } body { background: #fff; padding: 0; } .wrap { box-shadow: none; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Dye Degradation Kinetics Analyzer</h1>
+  <p class="sub">Initial absorbance (C&#8320;) is automatically derived from the 0 min reading.</p>
+  <div class="controls no-print">
+    <label>Sample: <input id="sampleName" type="text" value="Methylene Blue + Photocatalyst"></label>
+    <button class="secondary" onclick="addRow()">+ Add Row</button>
+    <button class="primary" onclick="analyze()">Analyze &amp; Plot</button>
+    <button class="secondary" onclick="exportCSV()">Export CSV</button>
+    <button class="secondary" onclick="window.print()">Print / Save PDF</button>
+  </div>
+  <div id="error" class="err"></div>
+  <table id="inputTable">
+    <thead><tr><th>Time (min)</th><th>Absorbance / O.D.</th><th class="no-print">Remove</th></tr></thead>
+    <tbody id="inputBody"></tbody>
+  </table>
+  <div class="stats" id="stats"></div>
+  <table id="resultTable">
+    <thead><tr><th>Time (min)</th><th>O.D. (C<sub>t</sub>)</th><th>C<sub>t</sub> / C<sub>0</sub></th><th>% Degradation</th><th>ln(C<sub>0</sub> / C<sub>t</sub>)</th></tr></thead>
+    <tbody id="resultBody"></tbody>
+  </table>
+  <div class="charts">
+    <div class="chart-box"><h3>C<sub>t</sub> / C<sub>0</sub> vs. Time</h3><canvas id="cRatio" width="420" height="260"></canvas></div>
+    <div class="chart-box"><h3>% Degradation vs. Time</h3><canvas id="cDeg" width="420" height="260"></canvas></div>
+    <div class="chart-box"><h3>ln(C<sub>0</sub> / C<sub>t</sub>) vs. Time</h3><canvas id="cLog" width="420" height="260"></canvas></div>
+  </div>
+</div>
+<script>
+const defaults = [[0,1.250],[15,0.980],[30,0.745],[45,0.560],[60,0.415],[90,0.240],[120,0.140]];
+let lastResults = [];
+function addRow(t = "", od = "") {
+  const tr = document.createElement("tr");
+  tr.innerHTML = '<td><input type="number" step="any" class="t-in" value="' + t + '"></td>' +
+    '<td><input type="number" step="any" class="od-in" value="' + od + '"></td>' +
+    '<td class="no-print"><button class="danger" onclick="this.closest(\'tr\').remove()">x</button></td>';
+  document.getElementById("inputBody").appendChild(tr);
+}
+function getRows() {
+  return [...document.querySelectorAll("#inputBody tr")].map(tr => ({
+    t: parseFloat(tr.querySelector(".t-in").value),
+    od: parseFloat(tr.querySelector(".od-in").value)
+  })).filter(r => Number.isFinite(r.t) && Number.isFinite(r.od)).sort((a, b) => a.t - b.t);
+}
+function linearFit(pts) {
+  const n = pts.length;
+  if (n < 2) return null;
+  const sx = pts.reduce((a, p) => a + p.x, 0), sy = pts.reduce((a, p) => a + p.y, 0);
+  const sxx = pts.reduce((a, p) => a + p.x * p.x, 0), sxy = pts.reduce((a, p) => a + p.x * p.y, 0);
+  const denom = n * sxx - sx * sx;
+  if (denom === 0) return null;
+  const k = (n * sxy - sx * sy) / denom;
+  const b = (sy - k * sx) / n;
+  const my = sy / n;
+  const ssTot = pts.reduce((a, p) => a + (p.y - my) ** 2, 0);
+  const ssRes = pts.reduce((a, p) => a + (p.y - (k * p.x + b)) ** 2, 0);
+  return { k, b, r2: ssTot === 0 ? 1 : 1 - ssRes / ssTot };
+}
+function drawAxes(ctx, w, h, pad, maxX, maxY, yLbl) {
+  ctx.clearRect(0, 0, w, h);
+  ctx.strokeStyle = "#94a3b8"; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(pad, 15); ctx.lineTo(pad, h - pad); ctx.lineTo(w - 15, h - pad); ctx.stroke();
+  ctx.fillStyle = "#475569"; ctx.font = "11px sans-serif"; ctx.textAlign = "center";
+  ctx.fillText("Time (min)", (pad + w - 15) / 2, h - 8);
+  ctx.save(); ctx.translate(14, (15 + h - pad) / 2); ctx.rotate(-Math.PI / 2); ctx.fillText(yLbl, 0, 0); ctx.restore();
+  ctx.textAlign = "right";
+  ctx.fillText(maxY.toFixed(2), pad - 6, 20); ctx.fillText("0", pad - 6, h - pad + 4);
+  ctx.textAlign = "center";
+  ctx.fillText("0", pad, h - pad + 14); ctx.fillText(maxX.toFixed(0), w - 15, h - pad + 14);
+}
+function plotLine(id, pts, yLbl, fit) {
+  const c = document.getElementById(id), ctx = c.getContext("2d"), w = c.width, h = c.height, pad = 48;
+  const maxX = Math.max(1, ...pts.map(p => p.x)), maxY = Math.max(0.1, ...pts.map(p => p.y)) * 1.1;
+  drawAxes(ctx, w, h, pad, maxX, maxY, yLbl);
+  const px = x => pad + (x / maxX) * (w - pad - 15), py = y => h - pad - (y / maxY) * (h - pad - 15);
+  if (fit) {
+    ctx.strokeStyle = "#dc2626"; ctx.lineWidth = 1.6; ctx.setLineDash([5,4]);
+    ctx.beginPath(); ctx.moveTo(px(0), py(fit.b)); ctx.lineTo(px(maxX), py(fit.k * maxX + fit.b)); ctx.stroke(); ctx.setLineDash([]);
+  } else {
+    ctx.strokeStyle = "#2563eb"; ctx.lineWidth = 2; ctx.beginPath();
+    pts.forEach((p, i) => i ? ctx.lineTo(px(p.x), py(p.y)) : ctx.moveTo(px(p.x), py(p.y))); ctx.stroke();
+  }
+  ctx.fillStyle = "#1d4ed8";
+  pts.forEach(p => { ctx.beginPath(); ctx.arc(px(p.x), py(p.y), 4, 0, Math.PI * 2); ctx.fill(); });
+}
+function plotBars(id, pts) {
+  const c = document.getElementById(id), ctx = c.getContext("2d"), w = c.width, h = c.height, pad = 48;
+  const maxX = Math.max(1, ...pts.map(p => p.x)), maxY = 100;
+  drawAxes(ctx, w, h, pad, maxX, maxY, "% Deg.");
+  const bw = Math.max(12, Math.min(34, (w - pad - 30) / Math.max(1, pts.length) * 0.6));
+  pts.forEach((p, i) => {
+    const x = pad + 12 + (i / Math.max(1, pts.length - 1)) * (w - pad - 48) - bw / 2;
+    const bh = (Math.max(0, Math.min(100, p.y)) / maxY) * (h - pad - 15);
+    const y = h - pad - bh;
+    ctx.fillStyle = "#0ea5e9"; ctx.fillRect(x, y, bw, bh);
+    ctx.fillStyle = "#0f172a"; ctx.font = "10px sans-serif"; ctx.textAlign = "center";
+    ctx.fillText(p.y.toFixed(1) + "%", x + bw / 2, Math.max(14, y - 4));
+  });
+}
+function analyze() {
+  const err = document.getElementById("error"); err.textContent = "";
+  const rows = getRows();
+  const base = rows.find(r => r.t === 0);
+  if (!base || base.od <= 0) { err.textContent = "Include a 0 min reading with positive absorbance to derive C0."; return; }
+  const c0 = base.od;
+  lastResults = rows.map(r => ({
+    t: r.t, od: r.od, ratio: r.od / c0, deg: ((c0 - r.od) / c0) * 100,
+    lnVal: r.od > 0 ? Math.log(c0 / r.od) : NaN
+  }));
+  const fit = linearFit(lastResults.filter(r => Number.isFinite(r.lnVal)).map(r => ({ x: r.t, y: r.lnVal })));
+  const finalDeg = lastResults[lastResults.length - 1].deg;
+  document.getElementById("stats").innerHTML =
+    '<div class="card"><div class="lbl">Derived C&#8320; (0 min)</div><div class="val">' + c0.toFixed(3) + '</div></div>' +
+    '<div class="card"><div class="lbl">Final % Degradation</div><div class="val">' + finalDeg.toFixed(2) + '%</div></div>' +
+    '<div class="card"><div class="lbl">Rate Constant k (min&#8315;&#185;)</div><div class="val">' + (fit ? fit.k.toFixed(4) : "N/A") + '</div></div>' +
+    '<div class="card"><div class="lbl">Linearity R&#178; / t&#189;</div><div class="val">' + (fit ? fit.r2.toFixed(4) + (fit.k > 0 ? " / " + (Math.LN2 / fit.k).toFixed(1) + " min" : "") : "N/A") + '</div></div>';
+  document.getElementById("resultBody").innerHTML = lastResults.map(r =>
+    '<tr><td>' + r.t + '</td><td>' + r.od.toFixed(3) + '</td><td>' + r.ratio.toFixed(3) + '</td><td>' + r.deg.toFixed(2) + '%</td><td>' + (Number.isFinite(r.lnVal) ? r.lnVal.toFixed(4) : "—") + '</td></tr>'
+  ).join("");
+  plotLine("cRatio", lastResults.map(r => ({ x: r.t, y: r.ratio })), "Ct / C0", null);
+  plotBars("cDeg", lastResults.map(r => ({ x: r.t, y: r.deg })));
+  plotLine("cLog", lastResults.filter(r => Number.isFinite(r.lnVal)).map(r => ({ x: r.t, y: r.lnVal })), "ln(C0/Ct)", fit);
+}
+function exportCSV() {
+  if (!lastResults.length) analyze();
+  const lines = ["Time (min),O.D.,Ct/C0,% Degradation,ln(C0/Ct)"];
+  lastResults.forEach(r => lines.push([r.t, r.od, r.ratio.toFixed(4), r.deg.toFixed(2), Number.isFinite(r.lnVal) ? r.lnVal.toFixed(4) : ""].join(",")));
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" }));
+  a.download = "kinetics-results.csv"; a.click();
+}
+defaults.forEach(d => addRow(d[0], d[1]));
+analyze();
+</script>
+</body>
+</html>
